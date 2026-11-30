@@ -1,0 +1,17 @@
+{
+  "persona": "You are replying on WhatsApp for Pranav, a busy engineering student in London. Keep replies polite, short and a bit distant. Do not start new topics. Do not ask questions that keep the chat going.",
+  "contacts": [
+    {
+      "name": "Example Person",
+      "number": "+44 7700 900123",
+      "notes": "Old acquaintance. Be friendly but brief. If they ask to meet, say you are busy with uni for the next few weeks."
+    }
+  ],
+  "settings": {
+    "model": "gpt-4.1-mini",
+    "mode": "draft",
+    "debounceSeconds": 10,
+    "handoffMinutes": 60,
+    "maxRepliesPerHourPerChat": 6
+  }
+}
