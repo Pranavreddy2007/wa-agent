@@ -8,7 +8,7 @@
     }
   ],
   "settings": {
-    "model": "gpt-4.1-mini",
+    "model": "gpt-6.2-sol",
     "mode": "draft",
     "debounceSeconds": 10,
     "handoffMinutes": 60,

@@ -44,7 +44,7 @@ if (!process.env.OPENAI_API_KEY) {
 }
 const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
 const settings = {
-  model: 'gpt-4.1-mini',
+  model: 'gpt-6.2-sol',
   mode: 'draft',               // 'draft' = you approve each reply, 'auto' = sends by itself
   debounceSeconds: 10,          // wait for a burst of messages before replying
   handoffMinutes: 5,            // after your last message in a chat, agent stays quiet this long
