@@ -61,13 +61,15 @@ Send these in your "Message yourself" chat:
 | `!mode auto` / `!mode draft` | Change the mode |
 | `!pause Name` / `!resume Name` | Stop or start the agent for one contact |
 | `!status` | Show mode, drafts and contacts |
+| `!log` | List the chats that have saved messages |
+| `!log Name` / `!log Name 10` | Show the saved messages (or the last 10) for one chat. Deleted messages have a 🗑️ mark |
 | `!help` | Show the commands |
 
 ## Data
 
 All data stays in the `data/` folder:
 - `auth/`: your WhatsApp login. Keep it private. Delete it to unlink.
-- `history.json`: the last 30 messages for each contact.
+- `history.json`: the last 30 messages for each chat that sends you a message, including chats and groups that are not in `config.json`. Messages that people delete stay here.
 - `state.json`: mode, pauses and pending drafts.
 
 ## Run it all the time

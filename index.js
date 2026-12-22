@@ -12,6 +12,7 @@ import makeWASocket, {
   isJidBroadcast,
   isJidStatusBroadcast,
   isJidNewsletter,
+  WAMessageStubType,
 } from '@whiskeysockets/baileys';
 import OpenAI from 'openai';
 import qrcode from 'qrcode-terminal';
@@ -88,14 +89,15 @@ applyConfig();
 const loadJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
 const history = loadJson(HISTORY_PATH, {});   // number -> [{role:'them'|'me', text, ts}]
 const state = loadJson(STATE_PATH, { mode: settings.mode, paused: {}, drafts: {}, nextDraftId: 1 });
+state.names ||= {};                 // number or group ID -> name, for chats that are not in config.json (used by !log)
 state.threads ||= {};               // group -> { question, ts }: your open question the agent follows up on
 const save = () => {
   fs.writeFileSync(HISTORY_PATH, JSON.stringify(history, null, 1));
   fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 1));
 };
-const pushHistory = (num, role, text) => {
+const pushHistory = (num, role, text, id) => {
   const h = (history[num] ||= []);
-  h.push({ role, text, ts: Date.now() });
+  h.push({ role, text, ts: Date.now(), id });
   if (h.length > settings.historyLength) h.splice(0, h.length - settings.historyLength);
   save();
 };
@@ -308,7 +310,7 @@ async function deliver(contact, jid, text) {
   try { await sock.sendPresenceUpdate('paused', jid); } catch {}
   const r = await sock.sendMessage(jid, { text });
   if (r?.key?.id) sentByBot.add(r.key.id);
-  pushHistory(contact.number, 'me', text);
+  pushHistory(contact.number, 'me', text, r?.key?.id);
   (replyTimes.get(contact.number) || replyTimes.set(contact.number, []).get(contact.number)).push(Date.now());
   log(`→ ${contact.name}: ${text}`);
 }
@@ -396,8 +398,69 @@ async function addUnlisted(num, jid, group, m) {
   }
   byNumber.set(num, target);
   unlisted.push(target);
+  if (group || !m.key.fromMe) { state.names[num] = target.name; save(); }
   log(`New ${group ? 'group' : 'chat'} (not in config): ${target.name}`);
   return target;
+}
+
+// ---------- !log: read the saved messages from WhatsApp ----------
+async function loggedChats() {
+  const nums = Object.keys(history).filter((n) => history[n].length);
+  const nameOf = (n) => byNumber.get(n)?.name || state.names[n];
+  if (nums.some((n) => isJidGroup(n) && !nameOf(n))) {
+    try {
+      for (const g of Object.values(await sock.groupFetchAllParticipating())) if (history[g.id]) state.names[g.id] = g.subject;
+      save();
+    } catch (e) { log('Could not load group names:', e.message); }
+  }
+  return nums
+    .map((n) => ({ num: n, name: nameOf(n) || (/^\d+$/.test(n) ? `+${n}` : n), last: history[n][history[n].length - 1].ts }))
+    .sort((a, b) => b.last - a.last);
+}
+
+const logTime = (ts) => new Date(ts).toLocaleString('en-GB', { timeZone: 'Europe/London', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+async function showLog(arg) {
+  const chats = await loggedChats();
+  if (!chats.length) return sendToSelf('The log is empty.');
+  if (!arg) return sendToSelf(`Chats in the log (newest first):\n${chats.map((c) => `${c.name} (${history[c.num].length})`).join('\n')}\n\nSend !log <name> to read one.`);
+  // Exact name or number first, then the start of a name, then any part of it.
+  const find = (q) => {
+    q = q.toLowerCase().trim();
+    const number = /^\+?[\d\s()-]{7,}$/.test(q) ? digits(q) : null;
+    for (const test of [(c) => c.name.toLowerCase() === q || c.num === number, (c) => c.name.toLowerCase().startsWith(q), (c) => c.name.toLowerCase().includes(q)]) {
+      const hits = chats.filter(test);
+      if (hits.length) return hits;
+    }
+    return [];
+  };
+  let hits = find(arg), count = Infinity;
+  const m = arg.match(/^(.+?)\s+(\d{1,3})$/);
+  if (!hits.length && m) { hits = find(m[1]); count = Math.max(1, Number(m[2])); }
+  if (!hits.length) return sendToSelf(`No log for "${arg}". Send !log for the list.`);
+  if (hits.length > 1) return sendToSelf(`More than one chat matches:\n${hits.map((c) => `${c.name} (+${c.num.split('@')[0]})`).join('\n')}\nSend the full name or the number.`);
+  const [chat] = hits;
+  const lines = history[chat.num].slice(-count).map((h) => {
+    const who = h.role === 'me' ? 'You: ' : chat.num.endsWith('@g.us') ? '' : `${chat.name}: `;
+    return `${h.deleted ? '🗑️ DELETED ' : ''}[${logTime(h.ts)}] ${who}${h.text}`;
+  });
+  // Split long logs so that each part fits in one WhatsApp message.
+  let part = `📜 ${chat.name}, last ${lines.length} message(s):`;
+  for (const line of lines) {
+    if (part.length + line.length > 10_000) { await sendToSelf(part); part = ''; }
+    part += (part && '\n') + line;
+  }
+  return sendToSelf(part);
+}
+
+// Someone deleted a message for everyone: keep our copy and mark it.
+function markDeleted(updates) {
+  for (const { key, update } of updates) {
+    if (update?.messageStubType !== WAMessageStubType.REVOKE || !key?.id) continue;
+    const num = isJidGroup(key.remoteJid) ? key.remoteJid : (phoneOf(key) || jidNormalizedUser(key.remoteJid));
+    const h = (history[num] || []).find((x) => x.id === key.id);
+    if (h) { h.deleted = true; save(); }
+  }
 }
 
 async function handleCommand(text) {
@@ -466,6 +529,7 @@ async function handleCommand(text) {
     if (!x) return sendToSelf(`Nothing called "${m[1]}" in the config.`);
     return sendToSelf(Object.entries(x).map(([k, v]) => `${k}: ${v}`).join('\n'));
   }
+  if ((m = t.match(/^!log(?:\s+([\s\S]+))?$/i))) return showLog(m[1]?.trim());
   if (/^!help$/i.test(t)) {
     return sendToSelf([
       'Or just tell me what to change in normal words.',
@@ -474,6 +538,7 @@ async function handleCommand(text) {
       '!pause <name> / !resume <name>',
       '!status',
       '!show <name>',
+      '!log  (list of chats) / !log <name> [how many]  (saved messages, deleted ones are marked)',
       '!style <name> <style>  (contacts: witty, nonchalant, none; groups: conversational, professional, neutral)',
       '!notes <name>: <how to talk to them>',
       '!add <name> <number>',
@@ -753,6 +818,10 @@ async function start() {
     }
   });
 
+  sock.ev.on('messages.update', (updates) => {
+    try { markDeleted(updates); } catch (e) { log('delete event error:', e.message); }
+  });
+
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return; // ignore history sync
     for (const m of messages) {
@@ -776,7 +845,7 @@ async function start() {
         if (group && !m.key.fromMe) text = `${m.pushName || 'Someone'}: ${text}${quoted ? ` (replying to Pranav: "${quoted}")` : ''}`;
 
         if (m.key.fromMe) {
-          pushHistory(num, 'me', text);
+          pushHistory(num, 'me', text, m.key.id);
           clearTimeout(debounceTimers.get(num));
           // You typed in this chat yourself: step back.
           state.paused[num] = Date.now() + settings.handoffMinutes * 60_000; save();
@@ -785,7 +854,7 @@ async function start() {
         }
 
         log(`← ${contact.name}: ${text}`);
-        pushHistory(num, 'them', text);
+        pushHistory(num, 'them', text, m.key.id);
         lastTheirKey.set(num, m.key);
         // Groups only get a reply on an @Pranav mention; team A AEE ("takeover") also on a direct reply to your message.
         if (group && !mentioned && !(contact.takeover && quoted)) continue;
